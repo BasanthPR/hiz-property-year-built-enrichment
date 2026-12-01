@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import argparse
 import pandas as pd
 import time
 import random
@@ -16,7 +17,7 @@ import threading
 from queue import Queue
 
 # Configuration
-INFILE = "/Users/basanthyajman/Downloads/HIZ UID master document.xlsx"
+INFILE = "HIZ UID master document.xlsx"
 OUTFILE = f"HIZ_year_built_PARALLEL_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
 CACHE_FILE = "hiz_builtyear_cache.json"
 NUM_WORKERS = 6  # Using 6 parallel browser instances
@@ -281,20 +282,20 @@ class HIZBuildYearFetcher:
         
         return results
 
-    def run(self):
+    def run(self, infile=INFILE):
         """Execute the parallel scraping process."""
         self.setup_logging()
         
         logging.info("-" * 60)
         logging.info("HIZ Built Year Fetcher Started")
         logging.info(f"Parallel Workers: {NUM_WORKERS}")
-        logging.info(f"Input: {INFILE}")
+        logging.info(f"Input: {infile}")
         logging.info(f"Output: {OUTFILE}")
         logging.info("-" * 60)
         
         # Load HIZ UID master document
         try:
-            self.df = pd.read_excel(INFILE)
+            self.df = pd.read_excel(infile)
             logging.info(f"Loaded master document: {self.df.shape}")
             
             # Add YearBuilt column if it doesn't exist
@@ -307,7 +308,10 @@ class HIZBuildYearFetcher:
             return
         
         address_column = "Unnamed: 1"
-        
+        if address_column not in self.df.columns:
+            logging.error(f"Missing address column: {address_column}")
+            return
+
         # Filter valid addresses
         addresses_df = self.df.iloc[1:].copy()
         addresses_df = addresses_df[addresses_df[address_column].notna()]
@@ -317,16 +321,17 @@ class HIZBuildYearFetcher:
         
         batch_size = max(8, len(address_list) // (NUM_WORKERS * 3))
         address_batches = [address_list[i:i + batch_size] for i in range(0, len(address_list), batch_size)]
-        
-        total_filled_before = self.df["YearBuilt"].notna().sum()
-        
+
         logging.info(f"Total rows: {len(self.df)}")
         logging.info(f"Addresses to process: {len(address_list)}")
         logging.info(f"Batch configuration: {len(address_batches)} batches, {batch_size} per batch")
         
         # Initial save
         self.save_progress(force=True)
-        
+        if not address_list:
+            logging.info(f"No addresses need enrichment. Output file: {OUTFILE}")
+            return
+
         start_time = time.time()
         
         # Process batches
@@ -382,6 +387,8 @@ class HIZBuildYearFetcher:
         print(f"File saved: {OUTFILE}")
 
 if __name__ == "__main__":
-    fetcher = HIZBuildYearFetcher()
-    fetcher.run()
+    parser = argparse.ArgumentParser(description="Fill missing construction years in a HIZ workbook.")
+    parser.add_argument("input", nargs="?", default=INFILE, help="Path to the input Excel workbook")
+    args = parser.parse_args()
+    HIZBuildYearFetcher().run(args.input)
 

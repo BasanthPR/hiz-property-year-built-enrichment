@@ -1,66 +1,45 @@
-# HIZ Built Year Fetcher
+# HIZ Property Year-Built Enrichment
 
-start date: 2024-12-16
-status: active
+This batch tool fills missing construction years in a Home Ignition Zone (HIZ) property workbook. It keeps the existing rows and construction years, writes a separate enriched workbook, and leaves unresolved records blank for review. I built it during my NASA Ames FireSage internship to prepare a property attribute for downstream wildfire research. [FireSage program](https://www.nasa.gov/ames/earth-science/firesage-program/)
 
-## Overview
-This script is a high-performance parallel web scraper designed to enrich a dataset of property addresses with their "Year Built" information. It reads an input Excel file, processes addresses concurrently using headless browsers, and employs multiple search strategies to find accurate construction years from various real estate data sources.
+## From workbook to review queue
 
-## Features
-- **Parallel Processing**: Utilizes `ThreadPoolExecutor` to run multiple browser instances (workers) simultaneously for maximum throughput.
-- **Headless Browsing**: Uses Selenium with Firefox in headless mode to reduce resource consumption and increase speed.
-- **Robust Anti-Detection**: Implements user-agent rotation and random delays to mimic human behavior and avoid blocking by search engines.
-- **Multi-Source Strategy**: Each worker employs different search engine queries (Google, Bing, Yahoo, DuckDuckGo) targeting specific real estate platforms (Zillow, Realtor.com, Redfin, Trulia).
-- **Intelligent Extraction**: Uses a comprehensive set of Regular Expressions (Regex) to parse page content and identify year-built patterns with high accuracy.
-- **Caching**: Local JSON caching mechanism (`hiz_builtyear_cache.json`) to prevent redundant searches and allow resuming from where it left off.
-- **Real-Time Data Salvation**: Automatically saves progress to an Excel file at regular intervals to prevent data loss.
+1. **Select rows.** Read the workbook with pandas and openpyxl. The script expects the address column to be named `Unnamed: 1` and skips the first data row, which is reserved for instructions in the source workbook. It adds `YearBuilt` if needed. Only rows with a nonempty address and a missing year enter the queue.
+2. **Schedule batches.** A `ThreadPoolExecutor` distributes the queue across up to six concurrent batch workers. Each batch has its own headless Firefox session through Selenium. The code closes browsers when their batches finish and isolates failed batches through the executor's result handling.
+3. **Look up and parse.** Workers first check a JSON cache keyed by the original address text. On a miss, a worker searches public property listings and extracts the first four-digit year that matches an ordered regular-expression pattern. It accepts years from 1800 through 2025. It stops at the first plausible match, even if another source might disagree.
+4. **Persist progress.** Workers record a year, worker identifier, and timestamp for each lookup and use locks for shared cache, workbook, and counter updates. The script writes an Excel checkpoint at startup and when a batch finishes. Workers also check a 20-second save interval every eight handled rows on the search path. The JSON cache is persisted at the end of the run. A positive cache record can fill a row on a later run, while an unresolved record can be tried again.
+5. **Review and hand off.** The workbook is the review artifact. A reviewer can check whether the returned year belongs to the intended property and resolve conflicts against an authoritative assessor or permit record. The public implementation does not persist the source URL or independently confirm agreement across sources. It enriches an attribute for later analysis and does not calculate wildfire risk.
 
-## Prerequisites
-- **Python 3.x**
-- **Firefox Browser** installed on the system.
-- **GeckoDriver** (compatible with your Firefox version).
-- **Python Dependencies**:
-  ```bash
-  pip install pandas selenium openpyxl
-  ```
+## Metrics and verification
 
-## Usage
-1.  **Configure Input**: Update the `INFILE` variable in the script to point to your input Excel file path.
-    ```python
-    INFILE = "/path/to/your/input_file.xlsx"
-    ```
-2.  **Run the Script**:
-    ```bash
-    python3 Builtyear_fetcher.py
-    ```
-3.  **Output**: The script will generate a new Excel file (e.g., `HIZ_year_built_PARALLEL_20241216_....xlsx`) with a populated `YearBuilt` column.
+| Measure | What the script records |
+| --- | --- |
+| Eligible addresses | Nonempty addresses with missing construction years, after skipping the first data row |
+| Filled rows | Existing plus newly filled values in the full workbook |
+| Newly found and success rate | Returned results with a year, including cache hits, divided by all eligible rows for the rate |
+| Cache hits and new lookups | Separate in-memory counters for cached results, processed lookup rows, and lookup results with a year |
+| Progress and throughput | Per-batch returned rows per elapsed minute, plus a final rate using eligible rows and elapsed minutes |
 
-## How It Works
+I checked the workbook round trip with six synthetic rows and stubbed browser lookups. Three rows were eligible. One returned a valid new year, one was filled from cache, and one remained blank after an out-of-range result. The run preserved the pre-existing year and skipped the instruction and missing-address rows. A separate no-work run verified the command-line input path and export without opening a browser.
 
-### 1. Initialization
-The `HIZBuildYearFetcher` class initializes with a thread-safe cache and statistics tracker. It loads the input Excel file and identifies rows missing the "Year Built" data.
+Those checks exercise the parser, cache, batch handoff, and workbook output. They provide no estimate of live lookup accuracy or speed. A live evaluation would compare a labeled sample against assessor records and report exact-year agreement, fill rate, unresolved rate, and throughput by source or locality.
 
-### 2. Parallel Orchestration
-The script calculates an optimal batch size based on the number of available workers (default: 6) and the total number of addresses. It then submits these batches to a `ThreadPoolExecutor`.
+## Run locally
 
-### 3. Worker Execution (`worker_process_addresses`)
-Each worker thread:
-- **Spawns a Browser**: detailed configuration of a headless Firefox instance with unique user-agent.
-- **Checks Cache**: Before searching, it checks the local cache to see if the address was already processed.
-- **Performs Search**: If not cached, it calls `parallel_search`.
+Use Python 3, pandas, openpyxl, Selenium, Firefox, and a compatible GeckoDriver. Selenium can use an installed GeckoDriver or manage it in a supported environment. Run the script in a working directory where it can write the workbook, logs, and cache.
 
-### 4. Search Logic (`parallel_search`)
-The core search logic involves:
-- **Address Parsing**: Cleaning and stripping the address string.
-- **Strategy Selection**: Based on the `worker_id`, a specific set of search URLs is chosen to diversify traffic sources (e.g., Worker 1 focuses on Zillow via Yahoo, Worker 2 on Redfin via Bing).
-- **Extraction**: The script navigates to the search result, scrolls to trigger lazy loading, and grabs the page source.
-- **Regex Parsing**: The `extract_year_from_text` function scans the HTML for patterns like "Built in 1990", "Year Built: 2005", etc., ensuring the year is within a valid range (1800-2025).
+```bash
+python -m pip install pandas openpyxl selenium
+python /path/to/repo/Builtyear_fetcher.py /path/to/property-workbook.xlsx
+```
 
-### 5. Data Persistence
-- **Cache**: Results are immediately written to the JSON cache.
-- **Excel**: The Pandas DataFrame is updated, and the file is saved to disk every `SAVE_INTERVAL` (20 seconds) to ensure progress is never lost.
+Without an input argument, the script looks for `HIZ UID master document.xlsx` in the working directory. Use an Excel workbook with at least two columns, including `Unnamed: 1`. Reserve the first data row for instructions. A fully populated workbook is exported and the script exits without starting workers.
 
-## file Structure
-- `Builtyear_fetcher.py`: Main script.
-- `hiz_builtyear_cache.json`: Local cache of found data.
-- `hiz_builtyear_parallel.log`: Execution logs.
+| Artifact | Purpose |
+| --- | --- |
+| [Builtyear_fetcher.py](Builtyear_fetcher.py) | CLI, batch execution, extraction rules, and persistence |
+| `HIZ_year_built_PARALLEL_<timestamp>.xlsx` | Enriched copy of the input workbook |
+| `hiz_builtyear_cache.json` | Local lookup cache for subsequent runs |
+| `hiz_builtyear_parallel.log` | Input and output paths, batch progress, and errors |
+
+The workbook, cache, and logs stay local and are excluded by the repository's ignore rules. Live searches send address values to external services, so use workbooks and sources you are authorized to process.
